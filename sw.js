@@ -1,5 +1,5 @@
 // Offline: die vier Dateien zwischenspeichern.
-const CACHE = 'show-buzzer-v2';
+const CACHE = 'show-buzzer-v3';
 const DATEIEN = ['./', 'index.html', 'manifest.webmanifest', 'icon.svg'];
 
 self.addEventListener('install', (e) => {

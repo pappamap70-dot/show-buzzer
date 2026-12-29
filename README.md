@@ -6,6 +6,9 @@ z. B. für das Brettspiel „Wer stiehlt mir die Show?“.
 - Zeigt groß an, welcher Taster zuerst gedrückt wurde (Spieler 1 grün, Spieler 2 blau), mit Ton und Vibration.
 - **Zurücksetzen** schickt dem Buzzer ein `N` über USB, dann leuchten seine LEDs wieder gelb.
 - Hält jemand beide Taster 1 Sekunde, geht die App von selbst mit zurück.
+- **Automatisch zurück**: nach 5–30 s (Standard 10 s) mit Countdown, oder aus.
+- Ein einmal erlaubter Buzzer wird beim Öffnen und beim Anstecken von selbst verbunden.
+- „Technik (bei Problemen)“ unten zeigt jeden Verbindungsschritt und was der Buzzer meldet.
 - Töne: Klassischer Buzzer, Gameshow-Ding, Hupe, Fanfare, Laser, Boing, Zufällig oder Aus.
   Alle werden im Handy erzeugt (Web Audio), es gibt keine Tondateien.
 - Läuft nach dem ersten Öffnen auch ohne Internet (Service Worker).
@@ -15,6 +18,7 @@ z. B. für das Brettspiel „Wer stiehlt mir die Show?“.
 1. https://pappamap70-dot.github.io/show-buzzer/ in Chrome öffnen, ⋮ → „Zum Startbildschirm hinzufügen“.
 2. Buzzer per USB-OTG-Kabel ans Handy stecken.
 3. In der App „Buzzer verbinden“ tippen, den Buzzer auswählen und die Nachfrage zum USB-Zugriff erlauben.
+   Geht das Zurücksetzen nicht: Text unter den Knöpfen und „Technik (bei Problemen)“ ansehen.
 
 Ohne Verbindung zeigt die App trotzdem an, wer zuerst war, weil der Buzzer wie eine Tastatur
 `a` bzw. `l` tippt. Zurücksetzen geht dann nur am Buzzer selbst (beide Taster 1 Sekunde halten).

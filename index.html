@@ -33,10 +33,15 @@
   button:disabled { background: #555; color: #999; }
   #verbinden { background: #555; font-size: 1.2rem; padding: 14px; }
   #status { text-align: center; font-size: .95rem; color: #bbb; min-height: 1.2em; }
-  #tonzeile { display: flex; align-items: center; gap: 10px; font-size: 1.1rem; }
-  #tonzeile select {
+  .zeile { display: flex; align-items: center; gap: 10px; font-size: 1.1rem; }
+  .zeile select {
     flex: 1; font: inherit; font-size: 1.1rem; padding: 10px; border-radius: 12px;
     background: #333; color: #fff; border: 1px solid #666;
+  }
+  #technik { color: #999; font-size: .85rem; }
+  #protokoll {
+    white-space: pre-wrap; word-break: break-word; user-select: text;
+    max-height: 30vh; overflow: auto; background: #111; padding: 8px; border-radius: 8px;
   }
   #version { position: fixed; right: 8px; bottom: 4px; font-size: .7rem; color: #777; }
 </style>
@@ -46,9 +51,19 @@
     <div id="gross">Bereit?</div>
     <div id="klein">Buzzer anstecken und verbinden</div>
   </div>
-  <button id="reset" type="button" disabled>Zurücksetzen</button>
+  <button id="reset" type="button">Zurücksetzen</button>
   <button id="verbinden" type="button">Buzzer verbinden</button>
-  <label id="tonzeile">Ton
+  <label class="zeile">Automatisch zurück
+    <select id="auto">
+      <option value="0">Aus</option>
+      <option value="5">nach 5 s</option>
+      <option value="10">nach 10 s</option>
+      <option value="15">nach 15 s</option>
+      <option value="20">nach 20 s</option>
+      <option value="30">nach 30 s</option>
+    </select>
+  </label>
+  <label class="zeile">Ton
     <select id="ton">
       <option value="zufall">🎲 Zufällig</option>
       <option value="buzzer">Klassischer Buzzer</option>
@@ -61,7 +76,8 @@
     </select>
   </label>
   <div id="status"></div>
-  <div id="version">v1.1</div>
+  <details id="technik"><summary>Technik (bei Problemen)</summary><pre id="protokoll"></pre></details>
+  <div id="version">v1.2</div>
 
 <script>
 'use strict';
@@ -85,11 +101,46 @@ function zeige(art, text, unter) {
   klein.textContent = unter || '';
 }
 function status(text) { statusZeile.textContent = text; }
+function fehlertext(e) { return e ? (e.name ? e.name + ': ' : '') + (e.message || e) : '?'; }
+function protokoll(text) {
+  const p = $('protokoll');
+  const z = new Date().toLocaleTimeString('de-DE');
+  p.textContent = (p.textContent + z + '  ' + text + '\n').slice(-6000);
+  p.scrollTop = p.scrollHeight;
+}
+
+// ---- Automatisch zurücksetzen ------------------------------------------------
+const autoWahl = $('auto');
+autoWahl.value = localStorage.getItem('show-buzzer-auto') || '10';
+if (!autoWahl.value) autoWahl.value = '10';
+autoWahl.addEventListener('change', () => {
+  localStorage.setItem('show-buzzer-auto', autoWahl.value);
+  autoWahl.blur();
+});
+let autoTimer = null;
+function autoStopp() { if (autoTimer) { clearInterval(autoTimer); autoTimer = null; } }
+function autoStart() {
+  autoStopp();
+  let rest = Number(autoWahl.value);
+  if (!rest) return;
+  if (!verbindung) {
+    klein.textContent = 'war zuerst · Buzzer nicht verbunden, kein automatisches Zurücksetzen';
+    return;
+  }
+  klein.textContent = 'war zuerst · zurück in ' + rest + ' s';
+  autoTimer = setInterval(() => {
+    rest -= 1;
+    if (rest > 0) { klein.textContent = 'war zuerst · zurück in ' + rest + ' s'; return; }
+    autoStopp();
+    zuruecksetzen();
+  }, 1000);
+}
 
 // Ein Druck kommt doppelt an (Taste und serielle Meldung): nur einmal zeigen und tönen.
 let zuletzt = { spieler: 0, zeit: 0 };
 
 function bereit() {
+  autoStopp();
   zuletzt = { spieler: 0, zeit: 0 };
   zeige('', 'Bereit', 'Buzzer leuchtet gelb');
 }
@@ -100,6 +151,7 @@ function gewinner(n) {
   zeige('s' + n, 'Spieler ' + n, 'war zuerst');
   tonSpielen();
   if (navigator.vibrate) navigator.vibrate(200);
+  autoStart();
 }
 
 // ---- Töne (Web Audio, im Handy erzeugt, keine Tondateien) -----------------
@@ -191,15 +243,21 @@ tonWahl.addEventListener('change', () => {
 document.addEventListener('pointerdown', () => { try { audioBereit(); } catch (e) {} });
 
 // ---- Meldungen des Buzzers auswerten -------------------------------------
+let wartetAufBestaetigung = null; // Timer nach "N"
 function zeilenLesen(text) {
   puffer += text;
   let i;
   while ((i = puffer.indexOf('\n')) >= 0) {
     const zeile = puffer.slice(0, i).trim();
     puffer = puffer.slice(i + 1);
+    if (zeile) protokoll('Buzzer: ' + zeile);
     const m = /^Spieler (\d) zuerst/.exec(zeile);
     if (m) gewinner(Number(m[1]));
-    else if (zeile.startsWith('Neue Runde')) bereit();
+    else if (zeile.startsWith('Neue Runde')) {
+      if (wartetAufBestaetigung) { clearTimeout(wartetAufBestaetigung); wartetAufBestaetigung = null; }
+      status('Verbunden. Buzzer zurückgesetzt.');
+      bereit();
+    }
   }
   if (puffer.length > 1000) puffer = '';
 }
@@ -215,14 +273,30 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---- WebUSB (Android) -----------------------------------------------------
-async function verbindenUsb() {
-  const geraet = await navigator.usb.requestDevice({ filters: [] });
-  await geraet.open();
-  if (!geraet.configuration) await geraet.selectConfiguration(1);
+async function schritt(name, f) {
+  try {
+    const r = await f();
+    protokoll('ok: ' + name);
+    return r;
+  } catch (e) {
+    protokoll('FEHLER bei ' + name + ' – ' + fehlertext(e));
+    e.schritt = name;
+    throw e;
+  }
+}
+
+async function verbindenUsb(geraet) {
+  if (!geraet) geraet = await navigator.usb.requestDevice({ filters: [] });
+  protokoll('Gerät: ' + (geraet.productName || '?') + ' (' + (geraet.manufacturerName || '?') + '), ' +
+    'VID ' + geraet.vendorId.toString(16) + ' PID ' + geraet.productId.toString(16));
+  if (!geraet.opened) await schritt('Gerät öffnen', () => geraet.open());
+  if (!geraet.configuration) await schritt('Konfiguration wählen', () => geraet.selectConfiguration(1));
 
   let steuer = null, daten = null, ein = null, aus = null;
   for (const intf of geraet.configuration.interfaces) {
     const alt = intf.alternates[0];
+    protokoll('Schnittstelle ' + intf.interfaceNumber + ': Klasse 0x' + alt.interfaceClass.toString(16) +
+      ', Endpunkte ' + alt.endpoints.map((ep) => ep.direction + ep.endpointNumber + '/' + ep.type).join(' '));
     if (alt.interfaceClass === 0x02 && steuer === null) steuer = intf.interfaceNumber;
     if (alt.interfaceClass === 0x0A && daten === null) {
       daten = intf.interfaceNumber;
@@ -234,49 +308,59 @@ async function verbindenUsb() {
     }
   }
   if (daten === null || aus === null) {
-    await geraet.close();
     throw new Error('Das Gerät hat keine serielle Schnittstelle. Ist es der Buzzer?');
   }
-  if (steuer !== null) await geraet.claimInterface(steuer);
-  await geraet.claimInterface(daten);
+  await schritt('Datenschnittstelle ' + daten + ' belegen', () => geraet.claimInterface(daten));
 
+  // Steuerung (Baudrate, DTR) ist nicht zwingend: "N" kommt auch ohne an.
+  let mitMeldungen = false;
   if (steuer !== null) {
-    // SET_LINE_CODING: 9600 Baud, 1 Stoppbit, keine Parität, 8 Datenbits
-    const lc = new Uint8Array(7);
-    new DataView(lc.buffer).setUint32(0, BAUD, true);
-    lc[4] = 0; lc[5] = 0; lc[6] = 8;
-    await geraet.controlTransferOut({ requestType: 'class', recipient: 'interface',
-      request: 0x20, value: 0, index: steuer }, lc);
-    // SET_CONTROL_LINE_STATE: DTR + RTS an, damit der Buzzer seine Meldungen schickt
-    await geraet.controlTransferOut({ requestType: 'class', recipient: 'interface',
-      request: 0x22, value: 0x03, index: steuer });
+    try {
+      await schritt('Steuerschnittstelle ' + steuer + ' belegen', () => geraet.claimInterface(steuer));
+      const lc = new Uint8Array(7);  // 9600 Baud, 1 Stoppbit, keine Parität, 8 Datenbits
+      new DataView(lc.buffer).setUint32(0, BAUD, true);
+      lc[6] = 8;
+      await schritt('Baudrate setzen', () => geraet.controlTransferOut({ requestType: 'class',
+        recipient: 'interface', request: 0x20, value: 0, index: steuer }, lc));
+      await schritt('DTR setzen', () => geraet.controlTransferOut({ requestType: 'class',
+        recipient: 'interface', request: 0x22, value: 0x03, index: steuer }));
+      mitMeldungen = ein !== null;
+    } catch (e) {
+      protokoll('Weiter ohne Steuerung (der Buzzer schickt dann keine Meldungen).');
+    }
   }
 
   let offen = true;
   const dekoder = new TextDecoder();
-  (async () => {                 // alles lesen, sonst kann der Buzzer beim Schreiben hängen
-    while (offen && ein !== null) {
+  if (ein !== null) (async () => {   // alles lesen, sonst kann der Buzzer beim Schreiben hängen
+    while (offen) {
       try {
         const r = await geraet.transferIn(ein, 64);
         if (r.data && r.data.byteLength) zeilenLesen(dekoder.decode(r.data, { stream: true }));
       } catch (e) {
-        if (offen) getrennt();
+        if (offen) { protokoll('Lesen beendet – ' + fehlertext(e)); getrennt(); }
         return;
       }
     }
   })();
 
   return {
-    schreiben: (bytes) => geraet.transferOut(aus, bytes),
+    art: 'USB',
+    mitMeldungen,
+    schreiben: async (bytes) => {
+      const r = await geraet.transferOut(aus, bytes);
+      protokoll('gesendet: ' + r.bytesWritten + ' Byte, Status ' + r.status);
+      if (r.status !== 'ok') throw new Error('USB-Status ' + r.status);
+    },
     trennen: async () => { offen = false; try { await geraet.close(); } catch (e) {} },
     geraet,
   };
 }
 
 // ---- Web Serial (PC) -------------------------------------------------------
-async function verbindenSerial() {
-  const port = await navigator.serial.requestPort();
-  await port.open({ baudRate: BAUD });
+async function verbindenSerial(port) {
+  if (!port) port = await navigator.serial.requestPort();
+  await schritt('Port öffnen', () => port.open({ baudRate: BAUD }));
   let offen = true;
   const leser = port.readable.getReader();
   const dekoder = new TextDecoder();
@@ -291,9 +375,12 @@ async function verbindenSerial() {
     if (offen) getrennt();
   })();
   return {
+    art: 'Serial',
+    mitMeldungen: true,
     schreiben: async (bytes) => {
       const w = port.writable.getWriter();
       try { await w.write(bytes); } finally { w.releaseLock(); }
+      protokoll('gesendet: ' + bytes.length + ' Byte');
     },
     trennen: async () => {
       offen = false;
@@ -307,49 +394,104 @@ async function verbindenSerial() {
 // ---- Bedienung --------------------------------------------------------------
 const istAndroid = /Android/i.test(navigator.userAgent);
 const mitUsb = 'usb' in navigator, mitSerial = 'serial' in navigator;
+const nimmUsb = mitUsb && (istAndroid || !mitSerial);
+let verbindeGerade = false;
 
 function getrennt() {
   verbindung = null;
-  btnReset.disabled = true;
+  autoStopp();
   btnVerbinden.textContent = 'Buzzer verbinden';
   zeige('aus', 'Getrennt', 'Buzzer anstecken und neu verbinden');
   status('Verbindung verloren.');
 }
 
-btnVerbinden.addEventListener('click', async () => {
-  btnVerbinden.blur();
-  if (verbindung) { const v = verbindung; verbindung = null; await v.trennen(); getrennt(); status(''); return; }
+async function verbinden(vorhanden) {
+  if (verbindeGerade) return false;
+  verbindeGerade = true;
   try {
     status('Verbinde …');
-    if (mitUsb && (istAndroid || !mitSerial)) verbindung = await verbindenUsb();
-    else if (mitSerial) verbindung = await verbindenSerial();
+    protokoll('Verbinden über ' + (nimmUsb ? 'WebUSB' : 'Web Serial') + ' …');
+    if (nimmUsb) verbindung = await verbindenUsb(vorhanden);
+    else if (mitSerial) verbindung = await verbindenSerial(vorhanden);
     else throw new Error('Dieser Browser kann nicht per USB senden. Bitte Chrome nehmen.');
-    btnReset.disabled = false;
     btnVerbinden.textContent = 'Trennen';
     status('Verbunden.');
+    protokoll('Verbunden (' + verbindung.art + (verbindung.mitMeldungen ? ', mit Meldungen' : ', ohne Meldungen') + ').');
     await zuruecksetzen();
+    return true;
   } catch (e) {
     verbindung = null;
-    if (e && e.name === 'NotFoundError') status('Kein Gerät gewählt.');
-    else status('Fehler: ' + (e && e.message ? e.message : e));
+    if (e && e.name === 'NotFoundError' && !e.schritt) status('Kein Gerät gewählt.');
+    else status('Fehler' + (e && e.schritt ? ' bei „' + e.schritt + '“' : '') + ': ' + fehlertext(e));
+    protokoll('Abbruch – ' + fehlertext(e));
+    return false;
+  } finally {
+    verbindeGerade = false;
   }
+}
+
+btnVerbinden.addEventListener('click', async () => {
+  btnVerbinden.blur();
+  if (verbindung) {
+    const v = verbindung; verbindung = null; await v.trennen();
+    getrennt(); status('Getrennt.'); protokoll('Von Hand getrennt.');
+    return;
+  }
+  await verbinden();
 });
 
 async function zuruecksetzen() {
-  if (!verbindung) return;
+  if (!verbindung) {
+    status('Buzzer ist nicht verbunden – erst verbinden.');
+    return;
+  }
   try {
     await verbindung.schreiben(new TextEncoder().encode('N'));
-    bereit();                    // der Buzzer bestätigt zusätzlich mit "Neue Runde"
+    bereit();
+    if (verbindung.mitMeldungen) {
+      if (wartetAufBestaetigung) clearTimeout(wartetAufBestaetigung);
+      wartetAufBestaetigung = setTimeout(() => {
+        wartetAufBestaetigung = null;
+        status('Gesendet, aber der Buzzer hat nicht geantwortet.');
+        protokoll('Keine Antwort auf N innerhalb von 1,5 s.');
+      }, 1500);
+    } else {
+      status('Verbunden. Zurücksetzen gesendet.');
+    }
   } catch (e) {
-    status('Senden ging nicht: ' + (e && e.message ? e.message : e));
+    status('Senden ging nicht: ' + fehlertext(e));
+    protokoll('Senden fehlgeschlagen – ' + fehlertext(e));
   }
 }
-btnReset.addEventListener('click', () => { btnReset.blur(); zuruecksetzen(); });
-
-// Kabel gezogen (WebUSB)
-if (mitUsb) navigator.usb.addEventListener('disconnect', (e) => {
-  if (verbindung && verbindung.geraet === e.device) getrennt();
+btnReset.addEventListener('click', async () => {
+  btnReset.blur();
+  if (!verbindung) { await verbinden(); return; }   // verbinden setzt gleich zurück
+  zuruecksetzen();
 });
+
+// Kabel gezogen bzw. angesteckt (WebUSB)
+if (mitUsb) {
+  navigator.usb.addEventListener('disconnect', (e) => {
+    if (verbindung && verbindung.geraet === e.device) { protokoll('Kabel gezogen.'); getrennt(); }
+  });
+  navigator.usb.addEventListener('connect', (e) => {
+    protokoll('Gerät angesteckt: ' + (e.device.productName || '?'));
+    if (nimmUsb && !verbindung) verbinden(e.device);
+  });
+}
+
+// Schon einmal erlaubten Buzzer gleich wieder verbinden
+(async () => {
+  try {
+    if (nimmUsb) {
+      const liste = await navigator.usb.getDevices();
+      if (liste.length) { protokoll('Bekanntes Gerät gefunden.'); await verbinden(liste[0]); }
+    } else if (mitSerial) {
+      const liste = await navigator.serial.getPorts();
+      if (liste.length) { protokoll('Bekannter Port gefunden.'); await verbinden(liste[0]); }
+    }
+  } catch (e) { protokoll('Automatisch verbinden ging nicht – ' + fehlertext(e)); }
+})();
 
 // Bildschirm anlassen
 async function wachBleiben() {
@@ -358,6 +500,8 @@ async function wachBleiben() {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) wachBleiben(); });
 wachBleiben();
 
+protokoll('Show-Buzzer ' + $('version').textContent + ', ' + navigator.userAgent);
+protokoll('WebUSB: ' + mitUsb + ', Web Serial: ' + mitSerial + ', https: ' + window.isSecureContext);
 if (!window.isSecureContext) status('Hinweis: USB geht nur über https.');
 else if (!mitUsb && !mitSerial) status('Dieser Browser kann nicht per USB senden. Bitte Chrome nehmen.');
 
